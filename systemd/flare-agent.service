@@ -1,0 +1,14 @@
+[Unit]
+Description=Flare Orbit node agent
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/dgx-spark-flare-stack
+EnvironmentFile=-%h/dgx-spark-flare-stack/.env
+ExecStart=/bin/bash -c 'source scripts/lib-env.sh && exec "$$FLARE_BIN" orbit agent'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

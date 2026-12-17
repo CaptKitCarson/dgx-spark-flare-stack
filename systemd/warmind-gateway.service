@@ -1,0 +1,16 @@
+[Unit]
+Description=WARMIND gateway
+After=network-online.target
+# Install warmind_gateway.py from the upstream JMNI-Labs model repository.
+# https://huggingface.co/JMNI-Labs/Qwen4-35B-A3B-WARMIND-DUO-FLARE/blob/main/warmind_gateway.py
+
+[Service]
+Type=simple
+WorkingDirectory=%h/dgx-spark-flare-stack
+EnvironmentFile=-%h/dgx-spark-flare-stack/.env
+ExecStart=/usr/bin/python3 %h/flare-stack/warmind_gateway.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

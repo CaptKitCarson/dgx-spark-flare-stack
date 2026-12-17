@@ -1,0 +1,15 @@
+[Unit]
+Description=ComfyUI wake proxy on the secondary
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/dgx-spark-flare-stack
+Environment=COMFY_PROXY_HOST=0.0.0.0 COMFY_IDLE_RETURN_MIN=30
+EnvironmentFile=-%h/dgx-spark-flare-stack/.env
+ExecStart=/bin/bash -c 'source scripts/lib-env.sh && export COMFY_PROXY_PORT="$$COMFY_PUBLIC_PORT" COMFY_BACKEND_PORT="$$COMFY_INTERNAL_PORT" FLARE_STATS_URL="http://$$SPARK_PRIMARY_LAN_IP:$$PROXY_PORT/_proxy/stats" && exec /usr/bin/python3 proxy/comfyui-auto-proxy.py'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

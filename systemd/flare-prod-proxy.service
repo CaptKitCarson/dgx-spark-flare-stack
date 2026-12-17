@@ -1,0 +1,15 @@
+[Unit]
+Description=Flare production proxy
+After=network-online.target
+After=warmind-gateway.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/dgx-spark-flare-stack
+EnvironmentFile=-%h/dgx-spark-flare-stack/.env
+ExecStart=/usr/bin/python3 %h/dgx-spark-flare-stack/proxy/flare-prod-proxy.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

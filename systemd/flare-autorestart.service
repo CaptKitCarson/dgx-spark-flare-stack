@@ -1,0 +1,15 @@
+[Unit]
+Description=Flare health watchdog
+After=network-online.target
+After=flare-agent.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/dgx-spark-flare-stack
+EnvironmentFile=-%h/dgx-spark-flare-stack/.env
+ExecStart=/bin/bash %h/dgx-spark-flare-stack/scripts/flare-autorestart.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
