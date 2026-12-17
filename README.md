@@ -1,25 +1,26 @@
 # 2x DGX Spark Flare Stack
 
-![2x DGX Spark Flare v0.7.5 + ComfyUI v0.49.0 Benchmark Card](assets/flare-v075-duo-dec16-bento.png)
+![2x DGX Spark Flare v0.7.5b Bit-Exact GB10 + ComfyUI v0.49.0 Benchmark Card](assets/flare-v075b-duo-dec17-bento.png)
 
-100% stock upstream NVIDIA Flare `v0.7.5` + [`hyperflare-recipes`](https://github.com/local-inference-lab/hyperflare-recipes) (`d68b1fbb`) running **Qwen4-35B-A3B** (WARMIND DUO) at **198.0 tok/s** (stock) / **194.5 tok/s** (steered) across **2x NVIDIA DGX Sparks (`GB10` / `SM121`)** over dual-rail ConnectX-7 RoCEv2, with automatic **TP2 ↔ TP1** GPU handoff when Spark 2 needs the GPU for ComfyUI/video/LoRA jobs. No forked engine, no patched kernels: every number below is measured off the upstream stack, with ComfyUI `v0.49.0` sharing the second Spark on demand.
+100% stock upstream NVIDIA Flare `v0.7.5` + [`hyperflare-recipes`](https://github.com/local-inference-lab/hyperflare-recipes) (`ba577682`, PR `#214` reverted for bit-exact `b12x` 4-warp GB10 prefill) running **Qwen4-35B-A3B** (WARMIND DUO) at **241.5 tok/s** (stock) / **238.8 tok/s** (steered) across **2x NVIDIA DGX Sparks (`GB10` / `SM121`)** over dual-rail ConnectX-7 RoCEv2, with automatic **TP2 ↔ TP1** GPU handoff when Spark 2 needs the GPU for ComfyUI/video/LoRA jobs. No forked engine, no patched kernels: every number below is measured off the upstream stack, with ComfyUI `v0.49.0` sharing the second Spark on demand.
 
-## Verified benchmarks (Dec 16, 2026)
+## Verified benchmarks (Dec 17, 2026 — `ba577682` bit-exact GB10 prefill)
 
 Zero-interference runs against `:8002` with `active=0`, GPU clock `2340 MHz`, driver `615.71.09`.
 
-| Benchmark | TP2 (`KV = 13.38M`, `1,048,576` ctx) | TP1 (`KV = 6.14M`, `32s` boot) |
+| Benchmark | TP2 (`KV = 13.34M`, `1,048,576` ctx, `74s` boot) | TP1 (`KV = 6.14M`, `32s` boot) |
 |---|---|---|
-| Coding `c1`, stock (steering `0.0`) | **198.0 tok/s** | 145.8 tok/s |
-| Coding `c1`, WARMIND steered (`1.0`) | **194.5 tok/s** | 136.9 tok/s |
-| Coding `c1`, effort `xhigh` | 139.1 tok/s | 102.5 tok/s |
-| Strict JSON | 65.4 tok/s | - |
-| Cold prefill 11.8K | 8,160 tok/s (`1.45s` TTFT) | 8,321 tok/s (`1.42s`) |
-| Cold prefill 47.1K | 8,534 tok/s (`5.52s`) | 8,491 tok/s (`5.55s`) |
-| Hotel Lights x30 (`xhigh`, `c=4`) | **23/30 (76.7%) @ 158.5 tok/s agg** | - |
+| Coding `c1`, stock (steering `0.0`, no-think) | **241.5 tok/s** (`70 ms` TTFT) | 156.6 tok/s |
+| Coding `c1`, WARMIND steered (`1.0`, no-think) | **238.8 tok/s** (`55 ms` TTFT) | 162.3 tok/s |
+| Coding `c1`, effort `xhigh` | **150.1 tok/s** | 95.8 tok/s |
+| Strict JSON (async spec grammar) | 65.4 tok/s | - |
+| Cold prefill 13.8K (bit-exact `b12x`) | **8,282 tok/s** (`1.67s` TTFT) | 7,275 tok/s (`1.90s`) |
+| Cold prefill 55.2K (bit-exact `b12x`) | **8,391 tok/s** (`6.58s` TTFT) | 7,492 tok/s (`7.37s`) |
+| Hotel Lights x30 (`xhigh`, `c=4`, `v0.7.5`) | **23/30 (76.7%) @ 158.5 tok/s agg** | - |
 | Tools | 5/5 | 5/5 |
-| Vision | 8/8 (+20K stress) | 8/8 |
+| Vision | 8/8 (+20K stress) | 8/8 (+20K stress) |
 
+- **Bit-exact GB10 prefill (`ba577682`):** Reverts PR `#214` (SM121 FP8 sparse attention), cutting GB10 prefill KL vs BF16 by **64.7%** (`0.439 → 0.155`, `cos = 1.000000`) with zero TP2 prefill penalty (`8,391 tok/s` @ 55.2K).
 - Hotel Lights: **+32.0%** vs `v0.7.4` (`120.1 tok/s`), `0` errors.
 - Live proxy telemetry: **24.7 ms** warm TTFT p50, **96.8%** prefix cache hit rate.
 
@@ -56,7 +57,7 @@ flowchart LR
 - **3B-active MoE across 2x GB10**: Qwen4-35B-A3B activates ~3B parameters per token; NVFP4 weights with CSF quantization are split tensor-parallel (TP2) over two GB10 GPUs joined by dual-rail ConnectX-7 RoCEv2 (~546 GB/s aggregate), so decode stays bandwidth-bound and both GPUs pull their share.
 - **DFLASH-2 speculative decoding**: the MTP draft head proposes 7 tokens per step (`mtp-draft-tokens 7`), verified in a single target pass, multiplying effective decode rate without extra forwards.
 - **Flare `v0.7.5` tuned for SM121**: HC-MXFP8 compute path, 3-stage PDL (programmatic dependent launch), and 109 CUDA graphs per rank keep launch overhead off the critical path.
-- **Inline WARMIND steering + 250 GB NVMe prefix cache**: steering is applied inline at decode speed (194.5 tok/s steered vs 198.0 stock, ~1.8% overhead), and the 250 GB NVMe prefix cache serves long contexts warm (96.8% hit rate, 24.7 ms warm TTFT p50 through the proxy).
+- **Inline WARMIND steering + 250 GB NVMe prefix cache**: steering is applied inline at decode speed (238.8 tok/s steered vs 241.5 stock, ~1.1% overhead), and the 250 GB NVMe prefix cache serves long contexts warm (96.8% hit rate, 24.7 ms warm TTFT p50 through the proxy).
 
 ## Quickstart
 
@@ -66,7 +67,7 @@ flowchart LR
 - Passwordless SSH between the two Sparks, with host aliases `spark-primary` and `spark-secondary` in `~/.ssh/config`
 - ConnectX-7 dual-rail RoCEv2 link between the two Sparks
 - NVIDIA Flare `v0.7.5` ([NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference))
-- [`hyperflare-recipes`](https://github.com/local-inference-lab/hyperflare-recipes) at `d68b1fbb`
+- [`hyperflare-recipes`](https://github.com/local-inference-lab/hyperflare-recipes) at `ba577682` (bit-exact `b12x` 4-warp GB10 prefill)
 - Python 3.10+ (plus Pillow for `bench/visioncheck.py`)
 
 ### 1. Configure
@@ -135,7 +136,7 @@ Results land in `./results/` as JSON.
 This stack runs stock upstream software; full credit to:
 
 - [NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference): the Flare inference engine (`v0.7.5`)
-- [local-inference-lab/hyperflare-recipes](https://github.com/local-inference-lab/hyperflare-recipes): Qwen4-35B-A3B recipes (`d68b1fbb`)
+- [local-inference-lab/hyperflare-recipes](https://github.com/local-inference-lab/hyperflare-recipes): Qwen4-35B-A3B recipes (`ba577682`)
 - [JMNI-Labs/Qwen4-35B-A3B-NVFP4-Hybrid](https://github.com/JMNI-Labs/Qwen4-35B-A3B-NVFP4-Hybrid): the NVFP4 hybrid checkpoint
 - [Qwen](https://github.com/QwenLM): the Qwen4-35B-A3B model family
 - [jcartu](https://github.com/jcartu): WARMIND steering

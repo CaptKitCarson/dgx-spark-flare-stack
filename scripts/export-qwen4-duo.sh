@@ -2,7 +2,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib-env.sh"
 
-# Flare v0.7.5, recipes-v075 (d68b1fbb), SM121. Stage inputs under
+# Flare v0.7.5, recipes-v075 (ba577682 — bit-exact b12x GB10 prefill), SM121. Stage inputs under
 # FLARE_BASE_DIR at identical paths on both hosts. Use 4 compile workers on TP1.
 base=$FLARE_BASE_DIR
 src=${SRC:-$base/recipes-v075}
