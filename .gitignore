@@ -1,0 +1,11 @@
+.env
+.env.local
+__pycache__/
+*.py[cod]
+.venv/
+logs/
+*.log
+*.bak*
+*.safetensors
+.DS_Store
+Thumbs.db
