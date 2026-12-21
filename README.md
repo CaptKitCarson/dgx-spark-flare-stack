@@ -1,36 +1,43 @@
 # 2x DGX Spark Flare Stack
 
-![2x DGX Spark Flare v0.7.5b Bit-Exact GB10 + ComfyUI v0.49.0 Benchmark Card](assets/flare-v075b-duo-dec17-bento.png)
+![NemoChonk-95B v3 on Two DGX Sparks](assets/nemochonk-95b-v077-v3-dec19-bento.png)
 
-100% stock upstream NVIDIA Flare `v0.7.5` + [`hyperflare-recipes`](https://github.com/local-inference-lab/hyperflare-recipes) (`ba577682`, PR `#214` reverted for bit-exact `b12x` 4-warp GB10 prefill) running **Qwen4-35B-A3B** (WARMIND DUO) at **241.5 tok/s** (stock) / **238.8 tok/s** (steered) across **2x NVIDIA DGX Sparks (`GB10` / `SM121`)** over dual-rail ConnectX-7 RoCEv2, with automatic **TP2 ↔ TP1** GPU handoff when Spark 2 needs the GPU for ComfyUI/video/LoRA jobs. No forked engine, no patched kernels: every number below is measured off the upstream stack, with ComfyUI `v0.49.0` sharing the second Spark on demand.
+## Production default: Mistral 5 NemoChonk-Nano-95B v3 on NVIDIA Hyperflare `v0.7.7`
 
-## Verified benchmarks (Dec 17, 2026 — `ba577682` bit-exact GB10 prefill)
+The public configuration targets Mistral 5 **NemoChonk-Nano-95B v3** on NVIDIA Hyperflare `v0.7.7`. The TP2 package is `aliasocracy/NemoChonk-Nano-95B-A7B-Preview-Flare-GB10-TP2` at `gb10 @ fa601f47`. It uses `58.1 GiB` on TP2 with `--memory-limit 94G`, and the TP1 fallback uses `56.1 GiB` with `90G`.
 
-Zero-interference runs against `:8002` with `active=0`, GPU clock `2340 MHz`, driver `615.71.09`.
+The Qwen4-35B DUO `v0.7.5b` stack remains available through the environment variables and the rollback workflow below. The production proxy also keeps the Qwen aliases so an existing deployment can roll back without changing client code.
 
-| Benchmark | TP2 (`KV = 13.34M`, `1,048,576` ctx, `74s` boot) | TP1 (`KV = 6.14M`, `32s` boot) |
-|---|---|---|
-| Coding `c1`, stock (steering `0.0`, no-think) | **241.5 tok/s** (`70 ms` TTFT) | 156.6 tok/s |
-| Coding `c1`, WARMIND steered (`1.0`, no-think) | **238.8 tok/s** (`55 ms` TTFT) | 162.3 tok/s |
-| Coding `c1`, effort `xhigh` | **150.1 tok/s** | 95.8 tok/s |
-| Strict JSON (async spec grammar) | 65.4 tok/s | - |
-| Cold prefill 13.8K (bit-exact `b12x`) | **8,282 tok/s** (`1.67s` TTFT) | 7,275 tok/s (`1.90s`) |
-| Cold prefill 55.2K (bit-exact `b12x`) | **8,391 tok/s** (`6.58s` TTFT) | 7,492 tok/s (`7.37s`) |
-| Hotel Lights x30 (`xhigh`, `c=4`, `v0.7.5`) | **23/30 (76.7%) @ 158.5 tok/s agg** | - |
-| Tools | 5/5 | 5/5 |
-| Vision | 8/8 (+20K stress) | 8/8 (+20K stress) |
+### v1 → v2 → v3 results
 
-- **Bit-exact GB10 prefill (`ba577682`):** Reverts PR `#214` (SM121 FP8 sparse attention), cutting GB10 prefill KL vs BF16 by **64.7%** (`0.439 → 0.155`, `cos = 1.000000`) with zero TP2 prefill penalty (`8,391 tok/s` @ 55.2K).
-- Hotel Lights: **+32.0%** vs `v0.7.4` (`120.1 tok/s`), `0` errors.
-- Live proxy telemetry: **24.7 ms** warm TTFT p50, **96.8%** prefix cache hit rate.
+| Run | Verified result |
+|---|---|
+| Zero-interference `v2` sweep | `477.4 tok/s @ C16 / 62.7W / 93.3 C1 / 84.1 @ 128K` |
+| Live loaded `v3` | `523.3 tok/s @ C32 / 66.0W / 19.70M KV @ 94G / 91-98 tok/s cached @ 77-94K / ~6,300+ cold prefill` |
+| `aliasocracy` unloaded `v3` card | `631.8 tok/s @ C32 / 6,841 @ 57K / 6,270 @ 488K / 25.80M KV uncapped` |
+| `v3` TP1 fallback | `4.52M KV` |
+
+The `v2` sweep was run with zero interference. The `v3` live result was measured with the stack loaded, while the `aliasocracy` unloaded card is reported separately. The TP1 fallback figure is kept distinct from the TP2 results.
+
+Read the full write-up: [NemoChonk-95B on two DGX Sparks](https://kitmobley.com/blog/nemochonk-95b-two-dgx-sparks/).
+
+### v0.7.6/v0.7.7 and Claude Code operations
+
+1. Match `flare-agent` `0.7.7` on both Sparks.
+2. Pass `--kv-cache-limit memory` when using unified memory.
+3. Do not pass `--prefix-cache-memory` on multi-host TP2. Flare `v0.7.6+` enforces a disk-only host prefix cache for that topology.
+4. Pass Mistral 5 `high` effort through unchanged. Do not rewrite `high` to `xhigh`, because the Mistral 5 `chat_template.jinja` maps `xhigh` to `max`.
+5. Advertise the backend's dynamic `1M` `max_model_len` instead of a hardcoded context length.
+6. Accept Claude Code's trailing `[1m]` model suffix, including case-insensitive forms, before alias lookup.
+7. Recursively convert Anthropic `tool_reference` blocks in `/v1/messages` to text so `ToolSearch` does not trigger Flare's unsupported-content error.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     C1["OpenAI / Anthropic clients"] --> P["flare-prod-proxy :8000"]
-    P -->|"qwen4-35b-a3b-warmind, -auto"| W["warmind-gateway :4000 (optional)"]
-    P -->|"qwen4-35b-a3b + legacy aliases"| F["Flare v0.7.5 :8002"]
+    P -->|"legacy steering aliases"| W["warmind-gateway :4000 (optional)"]
+    P -->|"NemoChonk, Mistral 5, and Qwen4 aliases"| F["Flare v0.7.7 :8002"]
     W --> F
     F --- S1["Spark 1: spark-primary (GB10)"]
     F --- S2["Spark 2: spark-secondary (GB10)"]
@@ -47,17 +54,11 @@ flowchart LR
 
 | Alias | Behaviour |
 |---|---|
-| `qwen4-35b-a3b` | canonical name, stock upstream |
-| `qwen4-35b-a3b-warmind` | steering pinned to `1.0` |
-| `qwen4-35b-a3b-auto`, `warmind-auto` | adaptive steering via the optional `warmind-gateway` (`:4000`) |
-| `EXTRA_MODEL_ALIASES` | your own legacy client names, mapped to the backend model |
-
-## Why it's fast
-
-- **3B-active MoE across 2x GB10**: Qwen4-35B-A3B activates ~3B parameters per token; NVFP4 weights with CSF quantization are split tensor-parallel (TP2) over two GB10 GPUs joined by dual-rail ConnectX-7 RoCEv2 (~546 GB/s aggregate), so decode stays bandwidth-bound and both GPUs pull their share.
-- **DFLASH-2 speculative decoding**: the MTP draft head proposes 7 tokens per step (`mtp-draft-tokens 7`), verified in a single target pass, multiplying effective decode rate without extra forwards.
-- **Flare `v0.7.5` tuned for SM121**: HC-MXFP8 compute path, 3-stage PDL (programmatic dependent launch), and 109 CUDA graphs per rank keep launch overhead off the critical path.
-- **Inline WARMIND steering + 250 GB NVMe prefix cache**: steering is applied inline at decode speed (238.8 tok/s steered vs 241.5 stock, ~1.1% overhead), and the 250 GB NVMe prefix cache serves long contexts warm (96.8% hit rate, 24.7 ms warm TTFT p50 through the proxy).
+| `nemochonk-nano-95b`, `NemoChonk-Nano-95B-A7B-Preview`, `mistral-5-nano` | Mistral 5 production aliases |
+| `qwen4-35b-a3b` | Qwen4 canonical name for rollback |
+| `qwen4-35b-a3b-warmind` | Legacy steering alias; stripped safely on stock cores |
+| `qwen4-35b-a3b-auto`, `warmind-auto` | Adaptive steering when supported, with a stock-core fallback |
+| `EXTRA_MODEL_ALIASES` | Your own legacy client names, mapped to the backend model |
 
 ## Quickstart
 
@@ -66,21 +67,24 @@ flowchart LR
 - 2x NVIDIA DGX Spark (`GB10` / `SM121`) on the same stack image
 - Passwordless SSH between the two Sparks, with host aliases `spark-primary` and `spark-secondary` in `~/.ssh/config`
 - ConnectX-7 dual-rail RoCEv2 link between the two Sparks
-- NVIDIA Flare `v0.7.5` ([NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference))
-- [`hyperflare-recipes`](https://github.com/local-inference-lab/hyperflare-recipes) at `ba577682` (bit-exact `b12x` 4-warp GB10 prefill)
+- NVIDIA Flare `v0.7.7` ([NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference))
 - Python 3.10+ (plus Pillow for `bench/visioncheck.py`)
 
 ### 1. Configure
 
 ```bash
 cp .env.example .env
-$EDITOR .env    # hosts, ports, model paths
+$EDITOR .env    # hosts, ports, model paths, and publisher settings
 ```
 
-### 2. Export model cores
+Set the Flare `v0.7.7` binary and the NemoChonk TP2 and TP1 package paths in `.env`. The Qwen4-35B DUO package and memory settings remain available as environment-variable overrides for rollback.
+
+### 2. Export or provide model cores
+
+Provide the NemoChonk TP2 and TP1 packages at identical paths on both Sparks. For the historical Qwen4 workflow, use:
 
 ```bash
-scripts/export-qwen4-duo.sh    # exports the TP2 and TP1 cores
+scripts/export-qwen4-duo.sh    # exports the Qwen4 TP2 and TP1 cores
 ```
 
 Tip: export the TP1 core with `--compile-workers 4` to keep compile time and memory sane.
@@ -116,30 +120,57 @@ python3 bench/visioncheck.py  --url http://spark-primary:8000 --effort xhigh
 curl -s http://127.0.0.1:8000/_proxy/stats | python3 -m json.tool
 ```
 
-Results land in `./results/` as JSON.
+Results land in `./results/` as JSON. The Qwen4 benchmark commands above are retained for rollback comparisons; use the NemoChonk configuration for the production default.
+
+## Qwen4-35B DUO history: v0.7.5b benchmarks
+
+![2x DGX Spark Flare v0.7.5b Bit-Exact GB10 + ComfyUI v0.49.0 Benchmark Card](assets/flare-v075b-duo-dec17-bento.png)
+
+The following Qwen4-35B DUO results are preserved as a comparison and rollback history. They were measured on the upstream `v0.7.5` stack with the `ba577682` bit-exact GB10 prefill recipe, not on the NemoChonk production default.
+
+### Verified benchmarks (Dec 17, 2026 - `ba577682` bit-exact GB10 prefill)
+
+Zero-interference runs against `:8002` with `active=0`, GPU clock `2340 MHz`, driver `615.71.09`.
+
+| Benchmark | TP2 (`KV = 13.34M`, `1,048,576` ctx, `74s` boot) | TP1 (`KV = 6.14M`, `32s` boot) |
+|---|---|---|
+| Coding `c1`, stock (steering `0.0`, no-think) | **241.5 tok/s** (`70 ms` TTFT) | 156.6 tok/s |
+| Coding `c1`, WARMIND steered (`1.0`, no-think) | **238.8 tok/s** (`55 ms` TTFT) | 162.3 tok/s |
+| Coding `c1`, effort `xhigh` | **150.1 tok/s** | 95.8 tok/s |
+| Strict JSON (async spec grammar) | 65.4 tok/s | - |
+| Cold prefill 13.8K (bit-exact `b12x`) | **8,282 tok/s** (`1.67s` TTFT) | 7,275 tok/s (`1.90s`) |
+| Cold prefill 55.2K (bit-exact `b12x`) | **8,391 tok/s** (`6.58s` TTFT) | 7,492 tok/s (`7.37s`) |
+| Hotel Lights x30 (`xhigh`, `c=4`, `v0.7.5`) | **23/30 (76.7%) @ 158.5 tok/s agg** | - |
+| Tools | 5/5 | 5/5 |
+| Vision | 8/8 (+20K stress) | 8/8 (+20K stress) |
+
+- **Bit-exact GB10 prefill (`ba577682`):** Reverts PR `#214` (SM121 FP8 sparse attention), cutting GB10 prefill KL vs BF16 by **64.7%** (`0.439 → 0.155`, `cos = 1.000000`) with zero TP2 prefill penalty (`8,391 tok/s` @ 55.2K).
+- Hotel Lights: **+32.0%** vs `v0.7.4` (`120.1 tok/s`), `0` errors.
+- Live proxy telemetry: **24.7 ms** warm TTFT p50, **96.8%** prefix cache hit rate.
 
 ## Repository layout
 
 | Path | What it is |
 |---|---|
-| `proxy/flare-prod-proxy.py` | Production front for Flare on `:8000`: alias mapping, effort normalization, SSE passthrough, `/_proxy/stats`, `/_proxy/drain`, `/health` |
+| `proxy/flare-prod-proxy.py` | Production front for Flare on `:8000`: alias mapping, capability detection, effort handling, SSE passthrough, `/_proxy/stats`, `/_proxy/drain`, `/health` |
 | `proxy/comfyui-auto-proxy.py` | Auto-waking ComfyUI proxy on `:8188`: TP2 ↔ TP1 handoff via `sparks-mode.sh`, passive probes, idle auto-return |
 | `bench/` | Decode, cold-prefill, tool-calling, and vision probes behind the numbers above |
 | `scripts/` | `sparks-mode.sh`, `video-window.sh`, `export-qwen4-duo.sh` |
 | `systemd/` | systemd user units for the two proxies |
-| `assets/` | Benchmark hero image |
+| `assets/` | Benchmark hero images |
 | `.env.example` | Annotated configuration template |
 | `LICENSE` | MIT |
 
 ## Upstream credits
 
-This stack runs stock upstream software; full credit to:
+This stack builds on stock upstream software and the Local Inference Lab (LIL) community. Full credit to:
 
-- [NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference): the Flare inference engine (`v0.7.5`)
-- [local-inference-lab/hyperflare-recipes](https://github.com/local-inference-lab/hyperflare-recipes): Qwen4-35B-A3B recipes (`ba577682`)
-- [JMNI-Labs/Qwen4-35B-A3B-NVFP4-Hybrid](https://github.com/JMNI-Labs/Qwen4-35B-A3B-NVFP4-Hybrid): the NVFP4 hybrid checkpoint
+- NVIDIA Hyperflare team and [NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference): the Flare inference engine (`v0.7.7`)
+- Local Inference Lab (LIL) community: `aliasocracy`, `el8`, `JCartu` / `JMNI-Labs`, and the `hyperflare-recipes` and `flashinfer` contributors
+- [local-inference-lab/hyperflare-recipes](https://github.com/local-inference-lab/hyperflare-recipes): historical Qwen4-35B-A3B recipes (`ba577682`)
+- [JMNI-Labs/Qwen4-35B-A3B-NVFP4-Hybrid](https://github.com/JMNI-Labs/Qwen4-35B-A3B-NVFP4-Hybrid): the historical NVFP4 hybrid checkpoint
 - [Qwen](https://github.com/QwenLM): the Qwen4-35B-A3B model family
-- [jcartu](https://github.com/jcartu): WARMIND steering
+- [jcartu](https://github.com/jcartu): historical WARMIND steering
 - [ComfyUI](https://github.com/comfyanonymous/ComfyUI): the image/video generation backend (`v0.49.0`)
 
 ## License

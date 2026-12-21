@@ -18,15 +18,29 @@ if (( ${#secondary_units[@]} )); then remote_exec systemctl --user stop "${secon
 mkdir -p "$FLARE_TP2_PREFIX_CACHE"
 systemctl --user stop flare-prod-proxy
 stop_orbit
+publisher_flags=()
+if [[ -n ${PUBLISHER_KEYS:-} ]]; then
+  publisher_flags+=(--publisher-keys "$PUBLISHER_KEYS")
+fi
+if [[ -n ${PUBLISHER_KEY:-} ]]; then
+  publisher_flags+=(--dangerously-approve-key "$PUBLISHER_KEY")
+fi
+if [[ -n ${PUBLISHER_NS:-} ]]; then
+  publisher_flags+=(--dangerously-accept-publisher "$PUBLISHER_NS")
+fi
+extra_flags=()
+if [[ ${FLARE_EMBEDDING_STORAGE:-} == "disk" ]]; then
+  extra_flags+=(--embedding-table-storage disk --embedding-table-workers 4 --embedding-table-cache-size 1GiB)
+fi
 bash "$scripts/mem-settle.sh" 180 95
 "$FLARE_BIN" orbit run "$SPARK_PRIMARY_HOST:$FLARE_TP2_PKG" \
   --cluster "$FLARE_CLUSTER_NAME" --transfer-streams "$FLARE_TRANSFER_STREAMS" \
   --name "$FLARE_ORBIT_NAME" --executable "$FLARE_BIN" \
   --host 0.0.0.0 --port "$FLARE_PORT" --served-model-name "$FLARE_SERVED_MODEL" \
-  --memory-limit "$FLARE_MEMORY_LIMIT" --embedding-table-storage disk \
-  --embedding-table-workers 4 --embedding-table-cache-size 1GiB \
+  --memory-limit "${FLARE_TP2_MEMORY_LIMIT:-$FLARE_MEMORY_LIMIT}" --kv-cache-limit memory --scheduler-policy balanced \
+  "${extra_flags[@]}" \
   --prefix-cache-disk "$FLARE_TP2_PREFIX_CACHE" --prefix-cache-disk-limit "$PREFIX_CACHE_LIMIT" \
-  --prefix-cache-drain-on-shutdown=30s --detach
+  --prefix-cache-drain-on-shutdown=30s "${publisher_flags[@]}" --detach
 start_frontends
 echo tp2 > "$mode_file"
 if (( ${#primary_units[@]} )); then systemctl --user start "${primary_units[@]}"; fi

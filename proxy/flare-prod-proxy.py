@@ -84,13 +84,30 @@ BACKEND_NAMES = tuple(dict.fromkeys(
 ))
 
 WARMIND_ALIAS = "warmind-auto"
-STEERED_ALIASES = {CANONICAL + "-warmind"}
-AUTO_ALIASES = {CANONICAL + "-auto", WARMIND_ALIAS}
+QWEN_CANONICAL = "qwen4-35b-a3b"
+QWEN_ALIASES = (
+    QWEN_CANONICAL,
+    QWEN_CANONICAL + "-warmind",
+    QWEN_CANONICAL + "-auto",
+    WARMIND_ALIAS,
+)
+NEMOCHONK_ALIASES = (
+    "nemochonk-nano-95b",
+    "NemoChonk-Nano-95B-A7B-Preview",
+    "mistral-5-nano",
+)
+STEERED_ALIASES = {CANONICAL + "-warmind", QWEN_CANONICAL + "-warmind"}
+AUTO_ALIASES = {CANONICAL + "-auto", WARMIND_ALIAS, QWEN_CANONICAL + "-auto"}
 ALIASES = list(dict.fromkeys(
-    [CANONICAL, CANONICAL + "-warmind", CANONICAL + "-auto", WARMIND_ALIAS] + EXTRA_MODEL_ALIASES
+    [CANONICAL, CANONICAL + "-warmind", CANONICAL + "-auto", WARMIND_ALIAS]
+    + list(QWEN_ALIASES) + list(NEMOCHONK_ALIASES) + EXTRA_MODEL_ALIASES
 ))
 
 DEFAULT_EFFORT = "xhigh"
+CAPS_REFRESH_S = 15
+_CAPS_CACHE = None
+_CAPS_AT = 0.0
+_CAPS_LOCK = threading.Lock()
 HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authenticate",
        "proxy-authorization", "host", "content-length"}
 INFER_ROUTES = {"/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages"}
@@ -298,8 +315,86 @@ def rename(data, auto_model=None):
     return MODEL_FIELD_RE.sub(rb'\1' + CANONICAL.encode() + rb'\2', data)
 
 
-def effort(value):
-    return "xhigh" if value == "high" else value
+def effort(value, is_mistral5=False):
+    if value == "high" and not is_mistral5:
+        return "xhigh"
+    return value
+
+
+def _fallback_caps():
+    root = (BACKEND_MODEL + " " + CANONICAL).lower()
+    return {
+        "steering": False,
+        "is_mistral5": "nemochonk" in root or "mistral" in root,
+        "max_model_len": MAX_MODEL_LEN,
+    }
+
+
+def _parse_backend_caps(payload):
+    caps = _fallback_caps()
+    caps["steering"] = False
+    caps["is_mistral5"] = False
+    models = payload.get("data", []) if isinstance(payload, dict) else []
+    if not isinstance(models, list):
+        return caps
+    reported_max_len = None
+    for model in models:
+        if not isinstance(model, dict):
+            continue
+        root = str(model.get("root") or "").lower()
+        if "nemochonk" in root or "mistral" in root:
+            caps["is_mistral5"] = True
+        flare = model.get("flare")
+        if isinstance(flare, dict):
+            parameters = flare.get("core_parameters") or []
+            if isinstance(parameters, dict):
+                parameters = [{"name": name} for name in parameters]
+            if isinstance(parameters, list):
+                for parameter in parameters:
+                    if isinstance(parameter, dict) and parameter.get("name") == "steering_scale":
+                        caps["steering"] = True
+        try:
+            max_len = int(model.get("max_model_len") or 0)
+        except (TypeError, ValueError):
+            max_len = 0
+        if max_len > 0 and reported_max_len is None:
+            reported_max_len = max_len
+    if reported_max_len is not None:
+        caps["max_model_len"] = reported_max_len
+    return caps
+
+
+def _fetch_backend_caps():
+    conn = None
+    try:
+        conn = http.client.HTTPConnection(*BACKEND, timeout=2)
+        conn.request("GET", "/v1/models")
+        response = conn.getresponse()
+        if response.status != 200:
+            return None
+        payload = json.loads(response.read().decode("utf-8"))
+        return _parse_backend_caps(payload)
+    except (OSError, http.client.HTTPException, ValueError, TypeError):
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def backend_caps():
+    """Return cached capabilities, refreshing the Flare model list every 15 seconds."""
+    global _CAPS_CACHE, _CAPS_AT
+    now = time.monotonic()
+    with _CAPS_LOCK:
+        if _CAPS_CACHE is not None and now - _CAPS_AT < CAPS_REFRESH_S:
+            return dict(_CAPS_CACHE)
+        fetched = _fetch_backend_caps()
+        if fetched is not None:
+            _CAPS_CACHE = fetched
+        elif _CAPS_CACHE is None:
+            _CAPS_CACHE = _fallback_caps()
+        _CAPS_AT = time.monotonic()
+        return dict(_CAPS_CACHE)
 
 
 def no_draft_reasons(body):
@@ -327,12 +422,51 @@ def _pin_steering(body):
         cp["steering_scale"] = 1.0
 
 
+def _strip_steering(body):
+    core_parameters = body.get("core_parameters")
+    if isinstance(core_parameters, dict):
+        core_parameters.pop("steering_scale", None)
+        if not core_parameters:
+            body.pop("core_parameters", None)
+
+
+def _sanitize_tool_references(value):
+    if isinstance(value, list):
+        return [_sanitize_tool_references(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    if value.get("type") == "tool_reference" and "tool_name" in value:
+        name = value["tool_name"]
+        return {"type": "text", "text": f"[tool_reference: {name}]"}
+    return {key: _sanitize_tool_references(item) for key, item in value.items()}
+
+
+def _sanitize_messages(body):
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return
+    for message in messages:
+        if isinstance(message, dict) and "content" in message:
+            message["content"] = _sanitize_tool_references(message["content"])
+
+
 def rewrite(path, body):
     """Return (target_backend, auto_model, body) with production behaviour applied."""
     req_model = body.get("model")
+    if not isinstance(req_model, str):
+        req_model = ""
+    req_model = re.sub(r"\[1m\]$", "", req_model, flags=re.IGNORECASE)
+    caps = backend_caps()
+    is_mistral5 = caps["is_mistral5"]
+    default_effort = "high" if is_mistral5 else DEFAULT_EFFORT
     target = BACKEND
     auto_model = None
-    if req_model in AUTO_ALIASES:
+    if not caps["steering"]:
+        # Stock cores reject steering_scale and do not need the optional gateway.
+        _strip_steering(body)
+        if req_model in ALIASES:
+            body["model"] = BACKEND_MODEL
+    elif req_model in AUTO_ALIASES:
         if AUTO_BACKEND:
             target = AUTO_BACKEND
             auto_model = req_model
@@ -356,11 +490,12 @@ def rewrite(path, body):
     if route == "/v1/responses":
         reasoning = body.setdefault("reasoning", {})
         if isinstance(reasoning, dict):
-            reasoning["effort"] = effort(reasoning.get("effort") or DEFAULT_EFFORT)
+            reasoning["effort"] = effort(reasoning.get("effort") or default_effort, is_mistral5)
     elif route == "/v1/messages":
+        _sanitize_messages(body)
         config = body.setdefault("output_config", {})
         if isinstance(config, dict):
-            config["effort"] = effort(config.get("effort") or DEFAULT_EFFORT)
+            config["effort"] = effort(config.get("effort") or default_effort, is_mistral5)
     elif route in ("/v1/chat/completions", "/v1/completions"):
         kwargs = body.get("chat_template_kwargs")
         thinking_off = (body.get("enable_thinking") is False
@@ -371,9 +506,9 @@ def rewrite(path, body):
             if isinstance(kwargs, dict):
                 kwargs.pop("reasoning_effort", None)
         elif nested:
-            kwargs["reasoning_effort"] = effort(kwargs["reasoning_effort"])
+            kwargs["reasoning_effort"] = effort(kwargs["reasoning_effort"], is_mistral5)
         elif route == "/v1/chat/completions":
-            body["reasoning_effort"] = effort(body.get("reasoning_effort") or DEFAULT_EFFORT)
+            body["reasoning_effort"] = effort(body.get("reasoning_effort") or default_effort, is_mistral5)
     return target, auto_model, body
 
 
@@ -419,9 +554,10 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length else b""
         if self.command == "GET" and route == "/v1/models":
             now = int(time.time())
+            max_model_len = backend_caps()["max_model_len"]
             self.send_json(200, {"object": "list", "data": [
                 {"id": name, "object": "model", "created": now, "owned_by": "local", "root": name, "parent": None,
-                 "max_model_len": MAX_MODEL_LEN} for name in ALIASES]})
+                 "max_model_len": max_model_len} for name in ALIASES]})
             return
         if self.command == "GET" and route == "/_proxy/stats":
             self.send_json(200, TELEM.snapshot())
