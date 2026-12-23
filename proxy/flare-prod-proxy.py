@@ -306,13 +306,15 @@ MODEL_FIELD_RE = re.compile(
 )
 
 
-def rename(data, auto_model=None):
+def rename(data, auto_model=None, requested_model=None):
     # Only rewrite JSON "model" fields, never generated prose or URLs in response text.
     if auto_model:
         if auto_model == WARMIND_ALIAS:
             return data
         return re.sub(rb'("model"\s*:\s*")' + WARMIND_ALIAS.encode() + rb'(")', rb'\1' + auto_model.encode() + rb'\2', data)
-    return MODEL_FIELD_RE.sub(rb'\1' + CANONICAL.encode() + rb'\2', data)
+    req = re.sub(r"\[1m\]$", "", (requested_model or "").strip(), flags=re.IGNORECASE)
+    target_name = req if req else CANONICAL
+    return MODEL_FIELD_RE.sub(rb'\1' + target_name.encode() + rb'\2', data)
 
 
 def effort(value, is_mistral5=False):
@@ -327,6 +329,8 @@ def _fallback_caps():
         "steering": False,
         "is_mistral5": "nemochonk" in root or "mistral" in root,
         "max_model_len": MAX_MODEL_LEN,
+        "root": "",
+        "flare": {},
     }
 
 
@@ -341,11 +345,16 @@ def _parse_backend_caps(payload):
     for model in models:
         if not isinstance(model, dict):
             continue
-        root = str(model.get("root") or "").lower()
+        raw_root = str(model.get("root") or "")
+        root = raw_root.lower()
+        if raw_root and not caps["root"]:
+            caps["root"] = raw_root
         if "nemochonk" in root or "mistral" in root:
             caps["is_mistral5"] = True
         flare = model.get("flare")
         if isinstance(flare, dict):
+            if not caps["flare"]:
+                caps["flare"] = flare
             parameters = flare.get("core_parameters") or []
             if isinstance(parameters, dict):
                 parameters = [{"name": name} for name in parameters]
@@ -554,10 +563,33 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length else b""
         if self.command == "GET" and route == "/v1/models":
             now = int(time.time())
-            max_model_len = backend_caps()["max_model_len"]
-            self.send_json(200, {"object": "list", "data": [
-                {"id": name, "object": "model", "created": now, "owned_by": "local", "root": name, "parent": None,
-                 "max_model_len": max_model_len} for name in ALIASES]})
+            caps = backend_caps()
+            max_model_len = caps["max_model_len"]
+            flare_meta = caps.get("flare") or {}
+            root_name = caps.get("root") or CANONICAL
+            if caps["is_mistral5"]:
+                advertised = ["nemochonk-nano-95b"]
+                if caps["steering"]:
+                    advertised.append("nemochonk-nano-95b-warmind")
+            else:
+                advertised = [CANONICAL]
+                if caps["steering"]:
+                    advertised.extend([a for a in (f"{CANONICAL}-warmind", WARMIND_ALIAS) if a not in advertised])
+            items = []
+            for name in advertised:
+                entry = {
+                    "id": name,
+                    "object": "model",
+                    "created": now,
+                    "owned_by": "local",
+                    "root": root_name,
+                    "parent": None,
+                    "max_model_len": max_model_len,
+                }
+                if flare_meta:
+                    entry["flare"] = flare_meta
+                items.append(entry)
+            self.send_json(200, {"object": "list", "data": items})
             return
         if self.command == "GET" and route == "/_proxy/stats":
             self.send_json(200, TELEM.snapshot())
@@ -639,7 +671,7 @@ class Handler(BaseHTTPRequestHandler):
                                     usage = parsed
                             except ValueError:
                                 pass
-                    line = rename(line, auto_model)
+                    line = rename(line, auto_model, requested)
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(line), line))
                     if line in (b"\n", b"\r\n"):
                         self.wfile.flush()
@@ -652,7 +684,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             raw_resp = upstream.read()
             t_end = time.perf_counter()
-            data = rename(raw_resp, auto_model)
+            data = rename(raw_resp, auto_model, requested)
             if track:
                 usage = None
                 if upstream.status == 200 and raw_resp:

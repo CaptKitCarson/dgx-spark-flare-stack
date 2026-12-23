@@ -2,9 +2,9 @@
 
 ![NemoChonk-95B v3 on Two DGX Sparks](assets/nemochonk-95b-v077-v3-dec19-bento.png)
 
-## Production default: Mistral 5 NemoChonk-Nano-95B v3 on NVIDIA Hyperflare `v0.7.7`
+## Production default: Mistral 5 NemoChonk-Nano-95B v3 on NVIDIA Hyperflare `v0.7.10`
 
-The public configuration targets Mistral 5 **NemoChonk-Nano-95B v3** on NVIDIA Hyperflare `v0.7.7`. The TP2 package is `aliasocracy/NemoChonk-Nano-95B-A7B-Preview-Flare-GB10-TP2` at `gb10 @ fa601f47`. It uses `58.1 GiB` on TP2 with `--memory-limit 94G`, and the TP1 fallback uses `56.1 GiB` with `90G`.
+The public configuration targets Mistral 5 **NemoChonk-Nano-95B v3** on NVIDIA Hyperflare `v0.7.10`. The TP2 package is `aliasocracy/NemoChonk-Nano-95B-A7B-Preview-Flare-GB10-TP2` at `gb10 @ fa601f47`. It uses `58.1 GiB` on TP2 with `--memory-limit 94G --max-concurrency 32 --scheduler-policy throughput`, and the TP1 fallback uses `56.1 GiB` with `90G` and `--max-concurrency 16`.
 
 The Qwen4-35B DUO `v0.7.5b` stack remains available through the environment variables and the rollback workflow below. The production proxy also keeps the Qwen aliases so an existing deployment can roll back without changing client code.
 
@@ -21,15 +21,16 @@ The `v2` sweep was run with zero interference. The `v3` live result was measured
 
 Read the full write-up: [NemoChonk-95B on two DGX Sparks](https://kitmobley.com/blog/nemochonk-95b-two-dgx-sparks/).
 
-### v0.7.6/v0.7.7 and Claude Code operations
+### v0.7.6–v0.7.10 and Claude Code operations
 
-1. Match `flare-agent` `0.7.7` on both Sparks.
-2. Pass `--kv-cache-limit memory` when using unified memory.
-3. Do not pass `--prefix-cache-memory` on multi-host TP2. Flare `v0.7.6+` enforces a disk-only host prefix cache for that topology.
-4. Pass Mistral 5 `high` effort through unchanged. Do not rewrite `high` to `xhigh`, because the Mistral 5 `chat_template.jinja` maps `xhigh` to `max`.
-5. Advertise the backend's dynamic `1M` `max_model_len` instead of a hardcoded context length.
-6. Accept Claude Code's trailing `[1m]` model suffix, including case-insensitive forms, before alias lookup.
-7. Recursively convert Anthropic `tool_reference` blocks in `/v1/messages` to text so `ToolSearch` does not trigger Flare's unsupported-content error.
+1. Match `flare-agent` `0.7.10` on both Sparks (`v0.7.10` also brings RoCE remote-write MR isolation, RDMA/SHM hardening, authenticated rendezvous, and TCP dead-peer detection).
+2. **Pin `--max-concurrency 32` on TP2 (`16` on TP1) for `v0.7.10+`:** Flare `v0.7.10` PR `#1359` (*shed concurrency before context* on unified-memory GPUs) drops the default from `32` to `8` unless `--max-concurrency` is passed explicitly.
+3. Pass `--kv-cache-limit memory` when using unified memory, and `--scheduler-policy throughput` for parallel multi-agent grinding (or `balanced` for interactive chat).
+4. Do not pass `--prefix-cache-memory` on multi-host TP2. Flare `v0.7.6+` enforces a disk-only host prefix cache for that topology.
+5. Pass Mistral 5 `high` effort through unchanged. Do not rewrite `high` to `xhigh`, because the Mistral 5 `chat_template.jinja` maps `xhigh` to `max`.
+6. Advertise only the active canonical model on `GET /v1/models` with dynamic `1M` `max_model_len` and `flare` capabilities, while keeping legacy aliases accepted on inference routes and echoing back the caller's requested model ID.
+7. Accept Claude Code's trailing `[1m]` model suffix, including case-insensitive forms, before alias lookup.
+8. Recursively convert Anthropic `tool_reference` blocks in `/v1/messages` to text so `ToolSearch` does not trigger Flare's unsupported-content error.
 
 ## Architecture
 
@@ -37,7 +38,7 @@ Read the full write-up: [NemoChonk-95B on two DGX Sparks](https://kitmobley.com/
 flowchart LR
     C1["OpenAI / Anthropic clients"] --> P["flare-prod-proxy :8000"]
     P -->|"legacy steering aliases"| W["warmind-gateway :4000 (optional)"]
-    P -->|"NemoChonk, Mistral 5, and Qwen4 aliases"| F["Flare v0.7.7 :8002"]
+    P -->|"NemoChonk, Mistral 5, and Qwen4 aliases"| F["Flare v0.7.10 :8002"]
     W --> F
     F --- S1["Spark 1: spark-primary (GB10)"]
     F --- S2["Spark 2: spark-secondary (GB10)"]
@@ -67,7 +68,7 @@ flowchart LR
 - 2x NVIDIA DGX Spark (`GB10` / `SM121`) on the same stack image
 - Passwordless SSH between the two Sparks, with host aliases `spark-primary` and `spark-secondary` in `~/.ssh/config`
 - ConnectX-7 dual-rail RoCEv2 link between the two Sparks
-- NVIDIA Flare `v0.7.7` ([NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference))
+- NVIDIA Flare `v0.7.10` ([NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference))
 - Python 3.10+ (plus Pillow for `bench/visioncheck.py`)
 
 ### 1. Configure
@@ -77,7 +78,7 @@ cp .env.example .env
 $EDITOR .env    # hosts, ports, model paths, and publisher settings
 ```
 
-Set the Flare `v0.7.7` binary and the NemoChonk TP2 and TP1 package paths in `.env`. The Qwen4-35B DUO package and memory settings remain available as environment-variable overrides for rollback.
+Set the Flare `v0.7.10` binary and the NemoChonk TP2 and TP1 package paths in `.env`. The Qwen4-35B DUO package and memory settings remain available as environment-variable overrides for rollback.
 
 ### 2. Export or provide model cores
 

@@ -31,6 +31,7 @@ bash "$scripts/mem-settle.sh" 180 95 primary
   --name "$FLARE_ORBIT_NAME" --executable "$FLARE_BIN" \
   --host 0.0.0.0 --port "$FLARE_PORT" --served-model-name "$FLARE_SERVED_MODEL" \
   --memory-limit "${FLARE_TP1_MEMORY_LIMIT:-$FLARE_MEMORY_LIMIT}" --kv-cache-limit memory \
+  --max-concurrency "${FLARE_TP1_MAX_CONCURRENCY:-16}" \
   "${extra_flags[@]}" \
   --prefix-cache-disk "$FLARE_TP1_PREFIX_CACHE" --prefix-cache-disk-limit "$PREFIX_CACHE_LIMIT" \
   --prefix-cache-drain-on-shutdown=30s "${publisher_flags[@]}" --detach
