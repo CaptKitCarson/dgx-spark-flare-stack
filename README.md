@@ -1,25 +1,28 @@
 # 2x DGX Spark Flare Stack
 
-![NemoChonk-95B v3 on Two DGX Sparks](assets/nemochonk-95b-v077-v3-dec19-bento.png)
+![NemoChonk-95B v4 Unified on Two DGX Sparks](assets/nemochonk-95b-v4-dec31-bento.png)
 
-## Production default: Mistral 5 NemoChonk-Nano-95B v3 on NVIDIA Hyperflare `v0.7.10`
+## Production default: Mistral 5 NemoChonk-Nano-95B v4 Unified on NVIDIA Hyperflare `main` (`#1320`)
 
-The public configuration targets Mistral 5 **NemoChonk-Nano-95B v3** on NVIDIA Hyperflare `v0.7.10`. The TP2 package is `aliasocracy/NemoChonk-Nano-95B-A7B-Preview-Flare-GB10-TP2` at `gb10 @ fa601f47`. It uses `58.1 GiB` on TP2 with `--memory-limit 94G --max-concurrency 32 --scheduler-policy throughput`, and the TP1 fallback uses `56.1 GiB` with `90G` and `--max-concurrency 16`.
+The public configuration targets Mistral 5 **NemoChonk-Nano-95B v4 Unified** (`aliasocracy/NemoChonk-Nano-95B-A7B-Preview-Flare-GB10`, `gb10-tp1+tp2-202612262213`) on NVIDIA Hyperflare `main` (`457614a` — adding `#1320` vision image-slot release fix, `#1639`, `#1641`, and `#1356` RoCE dual-ABI 15/16). A **single `57.8 GiB` unified core** (`MXFP8 draft_head`, `BF12 lm_head`, `MXFP8 GDP`, `DCP=2`, `C=32`, TP-sharded Pixtral vision) serves both two-box TP2 (`--memory-limit 94G --max-concurrency 32 --scheduler-policy throughput`) and single-Spark TP1 fallback (`--memory-limit 90G --max-concurrency 16`).
 
 The Qwen4-35B DUO `v0.7.5b` stack remains available through the environment variables and the rollback workflow below. The production proxy also keeps the Qwen aliases so an existing deployment can roll back without changing client code.
 
-### v1 → v2 → v3 results
+### v1 → v2 → v3 → v4 Unified results (2× DGX Spark, `615.71.09 @ 2340 MHz`)
 
 | Run | Verified result |
 |---|---|
-| Zero-interference `v2` sweep | `477.4 tok/s @ C16 / 62.7W / 93.3 C1 / 84.1 @ 128K` |
-| Live loaded `v3` | `523.3 tok/s @ C32 / 66.0W / 19.70M KV @ 94G / 91-98 tok/s cached @ 77-94K / ~6,300+ cold prefill` |
+| **Zero-interference `v4` Unified (`Flare main` `#1320`)** | **`706.0 tok/s @ C32 / 64.1W (11.0 tok/s/W) / 487.9 @ C16 / 238.7 @ C4 / 86.5 C1 / 6,857 @ 64K / 6,767 @ 128K (79.9 dec/s) / 19.63M KV @ 94G / 20s boot / 5/5 tools / 8/8 × 2 vision`** |
+| Live loaded `v4` (2× active `35–58K` workers) | `485.9 tok/s @ C32 / 416.9 @ C16 / 96.25% live proxy cache hit / 34.3 ms p50 warm TTFT` |
+| Live loaded `v3` (`Flare v0.7.7`) | `523.3 tok/s @ C32 / 66.0W / 19.70M KV @ 94G / 91-98 tok/s cached @ 77-94K / ~6,300+ cold prefill` |
 | `aliasocracy` unloaded `v3` card | `631.8 tok/s @ C32 / 6,841 @ 57K / 6,270 @ 488K / 25.80M KV uncapped` |
-| `v3` TP1 fallback | `4.52M KV` |
+| Zero-interference `v2` sweep | `477.4 tok/s @ C16 / 62.7W / 93.3 C1 / 84.1 @ 128K / 18.56M KV` |
 
-The `v2` sweep was run with zero interference. The `v3` live result was measured with the stack loaded, while the `aliasocracy` unloaded card is reported separately. The TP1 fallback figure is kept distinct from the TP2 results.
+![NemoChonk-95B v4 Unified vs Qwen3.8-Flash-Next 125B Head-to-Head on Two DGX Sparks](assets/nemochonk-v4-vs-qwen38-dec31-bento.png)
 
-Read the full write-up: [NemoChonk-95B on two DGX Sparks](https://kitmobley.com/blog/nemochonk-95b-two-dgx-sparks/).
+> **Vision `#1320` + prefix-cache note:** Upgrading from `Flare v0.8.0` to `main` (`457614a` / `#1320`) fixes warm vision slot release immediately on fresh images; rotating out stale `v0.8.0` on-disk prefix-cache directories moves `visioncheck.py` cleanly to **8/8 Cold and 8/8 Warm back-to-back**.
+
+Read the full write-up: [NemoChonk-95B v4 on two DGX Sparks](https://kitmobley.com/blog/nemochonk-95b-two-dgx-sparks/).
 
 ### v0.7.6–v0.7.10 and Claude Code operations
 
@@ -38,7 +41,7 @@ Read the full write-up: [NemoChonk-95B on two DGX Sparks](https://kitmobley.com/
 flowchart LR
     C1["OpenAI / Anthropic clients"] --> P["flare-prod-proxy :8000"]
     P -->|"legacy steering aliases"| W["warmind-gateway :4000 (optional)"]
-    P -->|"NemoChonk, Mistral 5, and Qwen4 aliases"| F["Flare v0.7.10 :8002"]
+    P -->|"NemoChonk, Mistral 5, and Qwen4 aliases"| F["Flare main (#1320) :8002"]
     W --> F
     F --- S1["Spark 1: spark-primary (GB10)"]
     F --- S2["Spark 2: spark-secondary (GB10)"]
